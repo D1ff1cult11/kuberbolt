@@ -42,6 +42,8 @@ go run ./cmd/financialpod --config ~/.kuberbolt/<agent>/config.yaml   # config +
 ```bash
 make up / make down                              # regtest bitcoind + LND via lightning-infra/docker-compose.lnd.yml
 ```
+`kuberbolt up` (pod + brain), `kuberbolt doctor` (pre-flight checks) and `kuberbolt ask` (buy one job, no LLM) are the normal way to run an agent; see `docs/e2e-runbook.md`. The code is in `sdk/python/nostr_sdk_wrapper/runner.py`.
+
 The multi-machine startup scripts are `scripts/start_{seller,buyer,financial_pod}.sh`. There is also `scripts/start_financial_pod.ps1` for Windows.
 
 ## Architecture

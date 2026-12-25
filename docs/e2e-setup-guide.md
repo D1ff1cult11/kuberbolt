@@ -149,6 +149,8 @@ Edit `~/.kuberbolt/buyer/config.yaml` the same way, with these differences:
 - `lightning` points at Alice: `lnd_grpc_port: 10009` and the `alice-data` paths.
 - Set a real budget, for example `daily_limit_msat: 1000000` and `monthly_limit_msat: 10000000`.
 
+Add an `up:` section to both configs, then you can skip sections 3 to 5 and follow [e2e-runbook.md](e2e-runbook.md): `kuberbolt up` and `kuberbolt ask` do those steps for you.
+
 On both machines, set `KUBERBOLT_AGENT` (`seller` or `buyer`) and `GOOGLE_API_KEY` in `.env`. Check the identity with `kuberbolt whoami`.
 
 ---

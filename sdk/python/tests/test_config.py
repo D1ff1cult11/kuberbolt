@@ -43,6 +43,17 @@ def test_relays_env_override(home, write_config, monkeypatch):
     assert load_config("seller").relays == ["wss://a.test", "wss://b.test"]
 
 
+def test_public_host_auto_is_this_machines_address(home, write_config):
+    write_config(home / "seller", network__public_host="auto", network__nostr_relays=["ws://127.0.0.1:7777"])
+    assert load_config("seller").public_host == "127.0.0.1"
+
+
+def test_public_host_auto_fails_loudly(home, write_config):
+    write_config(home / "seller", network__public_host="auto", network__nostr_relays=["wss://relay.invalid"])
+    with pytest.raises(ConfigError, match="public_host is `auto`"):
+        load_config("seller")
+
+
 def test_packaged_template_matches_canonical_schema():
     repo = Path(__file__).resolve().parents[3]
     packaged = Path(__file__).resolve().parents[1] / "nostr_sdk_wrapper" / "templates" / "agent.example.yaml"

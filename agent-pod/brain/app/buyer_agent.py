@@ -14,13 +14,11 @@ tool-calling agent (brain.llm_model) gets four tools:
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 import os
-import subprocess
 import sys
 from typing import Callable
 
+from nostr_sdk_wrapper import pod
 from nostr_sdk_wrapper.agent import KuberboltAgent
 from nostr_sdk_wrapper.config import ConfigError, load_config
 
@@ -60,24 +58,9 @@ def make_tools(agent: KuberboltAgent, pod_addr: str, run: Callable) -> list[Call
     def call_service(host: str, port: int, service_kind: str, text: str) -> str:
         """Call the seller's Financial Pod via gRPC with L402 payment, routed through the
         buyer's local Financial Pod. `service_kind` is the provider listing's service_name."""
-        # grpcurl encodes protobuf bytes fields as base64 in JSON.
-        job_spec = base64.b64encode(json.dumps({"text": text}).encode()).decode()
         try:
-            result = subprocess.run([
-                "grpcurl", "-plaintext", "-d",
-                json.dumps({
-                    "provider_endpoint": f"{host}:{port}",
-                    "service_kind": service_kind,
-                    "job_spec": job_spec,
-                }),
-                pod_addr,
-                "kuberbolt.v1.FinancialPodService/CallService",
-            ], capture_output=True, text=True, check=True)
-            # grpcurl prints the CallServiceResponse as JSON with bytes fields base64-encoded.
-            return base64.b64decode(json.loads(result.stdout)["outputData"]).decode()
-        except subprocess.CalledProcessError as e:
-            return f"Failed to call service: {e.stderr}"
-        except Exception as e:
+            return pod.call_service(pod_addr, f"{host}:{port}", service_kind, text)
+        except pod.PodError as e:
             return f"Failed to call service: {e}"
 
     def publish_feedback(provider_pubkey: str, job_id: str, rating: int, feedback: str) -> dict:

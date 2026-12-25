@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -86,6 +87,51 @@ def test_summarize_text_raises_without_api_key(monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     with pytest.raises(ConfigError, match="GOOGLE_API_KEY"):
         asyncio.run(seller_agent.summarize_text("hi", "test-model", 1))
+
+
+GEMINI_OK = {"candidates": [{"content": {"parts": [{"text": " short "}]}}]}
+
+
+def summarize_with(monkeypatch, replies, timeout_sec=60):
+    """Run summarize_text against scripted Gemini replies, without real sleeping."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        reply = replies[min(len(calls), len(replies)) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(seller_agent.httpx, "AsyncClient",
+                        lambda: real_client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(seller_agent.asyncio, "sleep", AsyncMock())
+    return calls, lambda: asyncio.run(seller_agent.summarize_text("hi", "test-model", timeout_sec))
+
+
+def test_summarize_retries_while_gemini_is_overloaded(monkeypatch):
+    calls, run = summarize_with(monkeypatch, [
+        httpx.Response(404), httpx.Response(503, text="busy"), httpx.Response(429), httpx.ReadTimeout("slow"),
+        httpx.Response(200, json=GEMINI_OK)])
+    assert run() == "short"
+    assert len(calls) == 5
+
+
+@pytest.mark.parametrize("reply", [httpx.Response(403, text="denied"), httpx.Response(404, text="no such model")])
+def test_summarize_does_not_retry_real_errors(monkeypatch, reply):
+    calls, run = summarize_with(monkeypatch, [reply])
+    with pytest.raises(httpx.HTTPStatusError):
+        run()
+    assert len(calls) == 1
+
+
+def test_summarize_gives_up_at_the_time_limit(monkeypatch):
+    calls, run = summarize_with(monkeypatch, [httpx.Response(503)], timeout_sec=0.5)
+    with pytest.raises(RuntimeError, match="within 0.5s, last problem: HTTP 503"):
+        run()
+    assert len(calls) == 1
 
 
 def test_main_wires_config_values(monkeypatch):

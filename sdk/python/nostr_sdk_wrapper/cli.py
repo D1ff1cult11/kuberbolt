@@ -8,7 +8,7 @@ import asyncio
 import json
 import sys
 
-from . import identity
+from . import identity, runner
 from .agent import KuberboltAgent
 from .config import ROLES, ConfigError, agent_dir, load_config
 
@@ -72,6 +72,20 @@ def _serve_endpoint(args) -> None:
     asyncio.run(_with_agent(args, serve))
 
 
+def _doctor(args) -> None:
+    if failed := runner.doctor(load_config(args.name, args.home)):
+        sys.exit(f"kuberbolt: {failed} check(s) failed")
+
+
+def _up(args) -> None:
+    runner.up(load_config(args.name, args.home))
+
+
+def _ask(args) -> None:
+    cfg = load_config(args.name, args.home)
+    asyncio.run(runner.ask(cfg, args.text, args.category, max_sats=args.max_sats, rating=args.rating))
+
+
 def main(argv: list[str] | None = None) -> None:
     # --name/--home are accepted before or after the subcommand.
     name_help, home_help = "agent name (else KUBERBOLT_AGENT)", "base dir (else KUBERBOLT_HOME or ~/.kuberbolt)"
@@ -109,7 +123,21 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("serve-endpoint", parents=[common], help="merchant: answer endpoint requests")
     p.set_defaults(fn=_serve_endpoint)
 
+    p = sub.add_parser("doctor", parents=[common], help="check that this agent can run and be paid or pay")
+    p.set_defaults(fn=_doctor)
+
+    p = sub.add_parser("up", parents=[common], help="run this agent (pod, and brain for a merchant) until Ctrl+C")
+    p.set_defaults(fn=_up)
+
+    p = sub.add_parser("ask", parents=[common], help="client: buy one job from the cheapest provider that answers")
+    p.add_argument("text")
+    p.add_argument("--category", required=True)
+    p.add_argument("--max-sats", type=int, help="ignore providers listed above this price")
+    p.add_argument("--rating", type=int, help="publish this rating for the provider afterwards")
+    p.set_defaults(fn=_ask)
+
     args = parser.parse_args(argv)
+    runner.load_env_file()
     try:
         args.fn(args)
     except ConfigError as e:

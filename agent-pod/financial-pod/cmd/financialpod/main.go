@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/kuberbolt/financial-pod/internal/config"
 	"github.com/kuberbolt/financial-pod/internal/gateway"
+	"github.com/kuberbolt/financial-pod/internal/ln"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -19,6 +21,7 @@ func main() {
 	cfgPath  := flag.String("config", "", "Path to config.yaml (overrides default location)")
 	agentName := flag.String("name", "", "Agent name (used to locate default config directory)")
 	initMode  := flag.Bool("init", false, "Removed: use `kuberbolt init --name <agent>`")
+	check     := flag.Duration("check", 0, "Connect to LND, print its status as JSON and exit; the value is the time limit (e.g. 10s)")
 	flag.Parse()
 
 	zapCfg := zap.NewDevelopmentConfig()
@@ -51,6 +54,16 @@ func main() {
 		logger.Fatal("failed to load config", zap.Error(err))
 	}
 
+	if *check > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), *check)
+		defer cancel()
+		if err := printLightningStatus(ctx, cfg, logger); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Root context wired to OS signals.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -80,4 +93,32 @@ func main() {
 		logger.Error("error during shutdown", zap.Error(err))
 	}
 	logger.Info("shutdown complete")
+}
+
+// printLightningStatus reports whether this agent's LND can make or take a payment now.
+// `kuberbolt doctor` and `kuberbolt up` read the JSON.
+func printLightningStatus(ctx context.Context, cfg *config.Config, logger *zap.Logger) error {
+	client, err := ln.NewClient(ctx, &ln.Config{
+		Host:         cfg.Lightning.LNDHost,
+		GRPCPort:     cfg.Lightning.LNDGRPCPort,
+		TLSCertPath:  cfg.Lightning.TLSCertPath,
+		MacaroonPath: cfg.Lightning.MacaroonPath,
+	}, logger)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	info, err := client.GetInfo(ctx)
+	if err != nil {
+		return err
+	}
+	channels, err := client.ListChannels(ctx)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"alias":           info.Alias,
+		"synced_to_chain": info.SyncedToChain,
+		"active_channels": len(channels),
+	})
 }

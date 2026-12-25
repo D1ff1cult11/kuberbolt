@@ -15,9 +15,11 @@ Environment overrides:
 from __future__ import annotations
 
 import os
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -101,6 +103,18 @@ def _resolve(base: Path, value: str) -> Path:
     return p if p.is_absolute() else base / p
 
 
+def _lan_address(relays: list[str]) -> str:
+    """This machine's address on the route to the first relay. Connecting a UDP
+    socket sends no packet; it only makes the OS pick the outgoing interface."""
+    url = urlsplit(relays[0])
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((url.hostname, url.port or socket.getservbyname("https")))
+            return s.getsockname()[0]
+    except OSError as e:
+        raise ConfigError(f"network.public_host is `auto`, but this machine's address could not be found: {e}") from e
+
+
 def load_config(agent_name: str | None = None, home: str | Path | None = None) -> KuberboltConfig:
     directory = agent_dir(agent_name, home)
     src = directory / "config.yaml"
@@ -131,6 +145,10 @@ def load_config(agent_name: str | None = None, home: str | Path | None = None) -
     if role == "merchant" and not services:
         raise ConfigError(f"{src}: merchants need at least one entry in services")
 
+    public_host = _get(data, "network.public_host", src, required=False)
+    if public_host == "auto":
+        public_host = _lan_address(relays)
+
     return KuberboltConfig(
         agent_dir=directory,
         name=_get(data, "agent.name", src),
@@ -148,7 +166,7 @@ def load_config(agent_name: str | None = None, home: str | Path | None = None) -
         discovery_timeout_sec=int(_get(data, "network.discovery_timeout_sec", src)),
         endpoint_poll_sec=_get(data, "network.endpoint_poll_sec", src, required=False),
         grpc_port=int(_get(data, "network.grpc_port", src)),
-        public_host=_get(data, "network.public_host", src, required=False),
+        public_host=public_host,
         pod_addr=_get(data, "network.pod_addr", src, required=False),
         brain=data.get("brain") or {},
         raw=data,

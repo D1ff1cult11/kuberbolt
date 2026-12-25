@@ -27,7 +27,8 @@ services:
 
 network:
   grpc_port: 0                 # REQUIRED. This agent's financial pod gRPC listen port.
-  public_host: ""              # REQUIRED for merchants. Host/IP advertised to buyers in the handshake.
+  public_host: ""              # REQUIRED for merchants. Host/IP advertised to buyers in the handshake,
+                               # or "auto" for this machine's current LAN address.
   pod_addr: ""                 # REQUIRED for clients. host:port where the local brain reaches its own pod.
   nostr_relays: []             # REQUIRED, non-empty. e.g. wss://... URLs.
   relay_connect_wait_sec: 0    # REQUIRED, > 0. Seconds to let relay connections settle.
@@ -55,6 +56,11 @@ budget:
 logging:
   level: ""                    # REQUIRED. debug | info | warn | error
   format: ""                   # REQUIRED. json | console
+
+# Only `kuberbolt up` and `kuberbolt doctor` read this.
+up:
+  before: []                   # optional. Commands `up` runs first, in order, e.g. "docker start bitcoind bob".
+  ready_timeout_sec: 0         # REQUIRED for up/doctor, > 0. How long to wait for LND, the pod and the brain.
 
 # Secrets are NOT stored here. API keys (e.g. GOOGLE_API_KEY) come from the environment.
 # The Nostr secret key lives only in identity_file (mode 0600):

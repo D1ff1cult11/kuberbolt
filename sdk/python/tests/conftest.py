@@ -49,6 +49,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.delenv("KUBERBOLT_AGENT", raising=False)
     monkeypatch.delenv("KUBERBOLT_RELAYS", raising=False)
     monkeypatch.setenv("KUBERBOLT_HOME", str(tmp_path))
+    # The CLI loads the developer's own <repo>/.env; tests must not see it.
+    monkeypatch.setattr("nostr_sdk_wrapper.runner.load_env_file", lambda: None)
     return tmp_path
 
 

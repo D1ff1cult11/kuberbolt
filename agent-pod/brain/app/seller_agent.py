@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import signal
+import sys
+import time
 
 import httpx
 import uvicorn
@@ -62,20 +64,42 @@ def google_api_key() -> str:
 
 
 async def summarize_text(text: str, model: str, timeout_sec: float) -> str:
-    """Summarize text with Gemini. Raises on any failure; there is no fallback."""
+    """Summarize text with Gemini. Raises on any failure; there is no fallback.
+
+    An overloaded Gemini answers 429, 5xx or an empty-bodied 404 at random, so those
+    (and dropped connections) are retried until timeout_sec is used up.
+    """
     prompt = (
         "You are an AI text summarizer running on the Kuberbolt autonomous agent network.\n"
         "Please provide a clear, high-quality, and concise summary of the following text:\n\n"
         f"{text}"
     )
-    async with httpx.AsyncClient(timeout=timeout_sec) as client:
-        res = await client.post(
-            f"{GEMINI_API_BASE}/{model}:generateContent",
-            headers={"x-goog-api-key": google_api_key()},  # header, so the key never appears in error URLs
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-        )
-    res.raise_for_status()
-    return res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    headers = {"x-goog-api-key": google_api_key()}  # header, so the key never appears in error URLs
+    deadline = time.monotonic() + timeout_sec
+    delay = 1.0
+    async with httpx.AsyncClient() as client:
+        while True:
+            try:
+                res = await client.post(
+                    f"{GEMINI_API_BASE}/{model}:generateContent",
+                    headers=headers,
+                    json={"contents": [{"parts": [{"text": prompt}]}]},
+                    timeout=deadline - time.monotonic(),
+                )
+            except httpx.TransportError as e:
+                problem = f"{type(e).__name__} {e}".strip()
+            else:
+                overloaded = res.status_code == 429 or res.status_code >= 500 or (
+                    res.status_code == 404 and not res.content.strip())
+                if not overloaded:
+                    res.raise_for_status()
+                    return res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                problem = f"HTTP {res.status_code}"
+            if time.monotonic() + delay >= deadline:
+                raise RuntimeError(f"Gemini ({model}) gave no answer within {timeout_sec}s, last problem: {problem}")
+            logger.warning(f"Gemini: {problem}; retrying in {delay:g}s")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 8)
 
 
 @app.get("/health")
@@ -144,6 +168,14 @@ async def handle_compute(req: ComputeRequest, request: Request):
     return ComputeResponse(output_data_base64=output_b64, error="")
 
 
+async def check() -> None:
+    """One real LLM call with this agent's settings; `kuberbolt doctor` runs it."""
+    cfg = load_config()
+    model = brain_setting(cfg, "llm_model")
+    await summarize_text("ping", model, cfg.services[0].timeout_sec)
+    print(f"{model} answered")
+
+
 async def main():
     cfg = load_config()
     if cfg.role != "merchant":
@@ -207,6 +239,6 @@ async def main():
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        asyncio.run(check() if sys.argv[1:] == ["--check"] else main())
     except KeyboardInterrupt:
         logger.info("Seller agent stopped by user.")
