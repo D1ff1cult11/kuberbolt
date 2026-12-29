@@ -12,7 +12,9 @@ import (
 
 	"github.com/devlup-labs/kuberbolt/internal/config"
 	"github.com/devlup-labs/kuberbolt/internal/identity"
+	"github.com/devlup-labs/kuberbolt/internal/ledger"
 	"github.com/devlup-labs/kuberbolt/internal/nostr"
+	"github.com/devlup-labs/kuberbolt/internal/scoring"
 	"golang.org/x/term"
 )
 
@@ -27,6 +29,14 @@ func main() {
 		err = runInit(os.Args[2:])
 	case "register":
 		err = runRegister(os.Args[2:])
+	case "search":
+		err = runSearch(os.Args[2:])
+	case "ledger":
+		err = runLedger(os.Args[2:])
+	case "pause":
+		err = runSetPaused(os.Args[2:], true)
+	case "resume":
+		err = runSetPaused(os.Args[2:], false)
 	default:
 		usage()
 		os.Exit(2)
@@ -38,7 +48,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register|search|ledger|pause|resume> [flags]")
 }
 
 func runInit(args []string) error {
@@ -170,6 +180,132 @@ func runRegister(args []string) error {
 		fmt.Printf("Listing kind:31990 event: %s\n", listEv.ID)
 	}
 	return nil
+}
+
+func runSearch(args []string) error {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	category := fs.String("category", "", "capability category to search for")
+	maxPrice := fs.Int64("max-price", 0, "maximum price in sats (0 = no cap)")
+	limit := fs.Int("limit", 25, "maximum number of listings to fetch")
+	relaysFlag := fs.String("relays", "", "comma-separated relay URLs (overrides config.json)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *category == "" {
+		return errors.New("--category is required")
+	}
+
+	relays := []string{"ws://127.0.0.1:7777"}
+	if cfg, err := config.Load(filepath.Join(*dataDir, "config.json")); err == nil && len(cfg.Relays) > 0 {
+		relays = cfg.Relays
+	}
+	if *relaysFlag != "" {
+		relays = splitCSV(*relaysFlag)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	providers, err := nostr.DiscoverProviders(ctx, nostr.NewClient(relays), *category, *maxPrice, *limit)
+	if err != nil {
+		return err
+	}
+	ranked := scoring.Rank(providers, scoring.Options{MaxPriceSats: *maxPrice})
+	if len(ranked) == 0 {
+		fmt.Println("No matching providers found.")
+		return nil
+	}
+	for i, r := range ranked {
+		name := r.Provider.Profile.Name
+		if name == "" {
+			name = "(unnamed)"
+		}
+		fmt.Printf("%d. [score %.4f] %s — %s (%d sats/%s, rating %.2f from %d reviews)\n   pubkey: %s\n",
+			i+1, r.Score, name, r.Provider.Listing.ServiceName, r.Provider.Listing.PriceSats,
+			r.Provider.Listing.PriceUnit, r.AvgRating, r.ReviewCount, r.Provider.PubKey)
+	}
+	return nil
+}
+
+func runLedger(args []string) error {
+	fs := flag.NewFlagSet("ledger", flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	limit := fs.Int("limit", 25, "max rows to display")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	paused, _ := store.IsPaused()
+	if paused {
+		fmt.Println("STATUS: PAUSED (outgoing payments disabled)")
+	}
+	jobs, err := store.ListJobs(*limit)
+	if err != nil {
+		return err
+	}
+	if len(jobs) == 0 {
+		fmt.Println("Ledger is empty.")
+		return nil
+	}
+	for _, j := range jobs {
+		fmt.Printf("%s  %-8s  %6d sats  %-22s  peer=%s  %s\n",
+			j.JobID, j.Direction, j.AmountSats, j.Status, j.Counterparty, j.Reason)
+	}
+	return nil
+}
+
+func runSetPaused(args []string, paused bool) error {
+	name := "resume"
+	if paused {
+		name = "pause"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.SetPaused(paused); err != nil {
+		return err
+	}
+	if paused {
+		fmt.Println("Outgoing payments PAUSED.")
+	} else {
+		fmt.Println("Outgoing payments RESUMED.")
+	}
+	return nil
+}
+
+func splitCSV(s string) []string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func defaultDataDir() (string, error) {
