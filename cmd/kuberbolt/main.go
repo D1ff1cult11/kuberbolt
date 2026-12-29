@@ -13,6 +13,7 @@ import (
 	"github.com/devlup-labs/kuberbolt/internal/config"
 	"github.com/devlup-labs/kuberbolt/internal/identity"
 	"github.com/devlup-labs/kuberbolt/internal/nostr"
+	"github.com/devlup-labs/kuberbolt/internal/scoring"
 	"golang.org/x/term"
 )
 
@@ -27,6 +28,8 @@ func main() {
 		err = runInit(os.Args[2:])
 	case "register":
 		err = runRegister(os.Args[2:])
+	case "search":
+		err = runSearch(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -38,7 +41,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register|search> [flags]")
 }
 
 func runInit(args []string) error {
@@ -170,6 +173,66 @@ func runRegister(args []string) error {
 		fmt.Printf("Listing kind:31990 event: %s\n", listEv.ID)
 	}
 	return nil
+}
+
+func runSearch(args []string) error {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	category := fs.String("category", "", "capability category to search for")
+	maxPrice := fs.Int64("max-price", 0, "maximum price in sats (0 = no cap)")
+	limit := fs.Int("limit", 25, "maximum number of listings to fetch")
+	relaysFlag := fs.String("relays", "", "comma-separated relay URLs (overrides config.json)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *category == "" {
+		return errors.New("--category is required")
+	}
+
+	relays := []string{"ws://127.0.0.1:7777"}
+	if cfg, err := config.Load(filepath.Join(*dataDir, "config.json")); err == nil && len(cfg.Relays) > 0 {
+		relays = cfg.Relays
+	}
+	if *relaysFlag != "" {
+		relays = splitCSV(*relaysFlag)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	providers, err := nostr.DiscoverProviders(ctx, nostr.NewClient(relays), *category, *maxPrice, *limit)
+	if err != nil {
+		return err
+	}
+	ranked := scoring.Rank(providers, scoring.Options{MaxPriceSats: *maxPrice})
+	if len(ranked) == 0 {
+		fmt.Println("No matching providers found.")
+		return nil
+	}
+	for i, r := range ranked {
+		name := r.Provider.Profile.Name
+		if name == "" {
+			name = "(unnamed)"
+		}
+		fmt.Printf("%d. [score %.4f] %s — %s (%d sats/%s, rating %.2f from %d reviews)\n   pubkey: %s\n",
+			i+1, r.Score, name, r.Provider.Listing.ServiceName, r.Provider.Listing.PriceSats,
+			r.Provider.Listing.PriceUnit, r.AvgRating, r.ReviewCount, r.Provider.PubKey)
+	}
+	return nil
+}
+
+func splitCSV(s string) []string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func defaultDataDir() (string, error) {
