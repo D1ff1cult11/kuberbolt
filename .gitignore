@@ -1,53 +1,29 @@
-# Go
-gatekeeper/gatekeeper
-gatekeeper/cfo
+# Build outputs
+bin/
 *.exe
-*.exe~
-*.dll
-*.so
-*.dylib
 *.test
 *.out
 
-ledger.db
+# Local state & SQLite
+*.db
+*.db-wal
+*.db-shm
 
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
-
-# Environment
+# Secrets & credentials (NEVER commit)
 .env
-examples/*_identity.json
-sdk/python/tests/nip44/my_identity.json
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+*.env
+*.key
+*.macaroon
+*.cert
+*.pem
+identity.json
+identity.enc
+*_identity.json
+config.json
 
-# IDEs
+# OS / IDE
 .vscode/
 .idea/
+.DS_Store
 *.swp
 *.swo
