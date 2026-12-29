@@ -2,17 +2,25 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/devlup-labs/kuberbolt/internal/config"
+	"github.com/devlup-labs/kuberbolt/internal/daemon"
+	"github.com/devlup-labs/kuberbolt/internal/guardrails"
 	"github.com/devlup-labs/kuberbolt/internal/identity"
 	"github.com/devlup-labs/kuberbolt/internal/ledger"
+	"github.com/devlup-labs/kuberbolt/internal/ln"
 	"github.com/devlup-labs/kuberbolt/internal/nostr"
 	"github.com/devlup-labs/kuberbolt/internal/scoring"
 	"golang.org/x/term"
@@ -37,6 +45,10 @@ func main() {
 		err = runSetPaused(os.Args[2:], true)
 	case "resume":
 		err = runSetPaused(os.Args[2:], false)
+	case "serve":
+		err = runServe(os.Args[2:])
+	case "call":
+		err = runCall(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -48,7 +60,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register|search|ledger|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register|search|serve|call|ledger|pause|resume> [flags]")
 }
 
 func runInit(args []string) error {
@@ -293,6 +305,159 @@ func runSetPaused(args []string, paused bool) error {
 		fmt.Println("Outgoing payments PAUSED.")
 	} else {
 		fmt.Println("Outgoing payments RESUMED.")
+	}
+	return nil
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	priceSats := fs.Int64("price", 50, "default price in sats for incoming L402 jobs")
+	listenAddr := fs.String("listen", "", "public/LAN L402 listen address (overrides config.json)")
+	localAddr := fs.String("local-api", "", "localhost tool API address (overrides config.json)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cfg, err := config.Load(filepath.Join(*dataDir, "config.json"))
+	if err != nil {
+		return fmt.Errorf("load config (did you run `kuberbolt init`?): %w", err)
+	}
+	if *listenAddr != "" {
+		cfg.ListenAddr = *listenAddr
+	}
+	if *localAddr != "" {
+		cfg.LocalAPIAddr = *localAddr
+	}
+
+	pass, err := readPassphrase("Enter keystore passphrase: ")
+	if err != nil {
+		return err
+	}
+	id, err := identity.LoadEncrypted(filepath.Join(*dataDir, "identity.enc"), pass)
+	if err != nil {
+		return err
+	}
+	defer id.Zero()
+
+	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	mockLN := ln.NewMock() // ponytail: mock driver until Phase 5 adds LND regtest gRPC
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+
+	gw := &daemon.Gateway{
+		Secret:      secret,
+		LN:          mockLN,
+		Ledger:      store,
+		PriceSats:   *priceSats,
+		HoldTimeout: 120 * time.Second,
+		Compute: func(_ context.Context, input string) (string, error) {
+			return "echo:" + input, nil
+		},
+	}
+
+	token := os.Getenv("KUBERBOLT_LOCAL_TOKEN")
+	if token == "" {
+		token = randomHex(16)
+	}
+	api := &daemon.LocalAPI{
+		BearerToken: token,
+		Identity:    id,
+		Nostr:       nostr.NewClient(cfg.Relays),
+		Ledger:      store,
+		Runner: &daemon.ClientRunner{
+			LN:     mockLN,
+			Ledger: store,
+			Policy: guardrails.DefaultPolicy(),
+			PubKey: id.PubKeyHex(),
+		},
+	}
+
+	gwSrv := &http.Server{Addr: cfg.ListenAddr, Handler: gw.Handler()}
+	localSrv := &http.Server{Addr: cfg.LocalAPIAddr, Handler: api.Handler()}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() { _ = gwSrv.ListenAndServe() }()
+	go func() { _ = localSrv.ListenAndServe() }()
+
+	fmt.Printf("Pod running (pubkey %s)\n", id.PubKeyHex())
+	fmt.Printf("  L402 gateway: http://%s\n", cfg.ListenAddr)
+	fmt.Printf("  Local API:    http://%s (bearer token set)\n", cfg.LocalAPIAddr)
+	fmt.Println("  LN driver:    mock (regtest LND arrives in Phase 5)")
+	<-ctx.Done()
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = gwSrv.Shutdown(shutCtx)
+	_ = localSrv.Shutdown(shutCtx)
+	return nil
+}
+
+func runCall(args []string) error {
+	fs := flag.NewFlagSet("call", flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	endpoint := fs.String("endpoint", "", "target provider HTTP endpoint (e.g. http://192.168.1.10:8090)")
+	peer := fs.String("peer", "", "target provider pubkey hex")
+	listedPrice := fs.Int64("listed-price", 0, "expected listed price in sats (slippage guard)")
+	input := fs.String("input", "", "task input payload")
+	jobID := fs.String("job-id", "", "optional job id (random if omitted)")
+	dryRun := fs.Bool("dry-run", false, "validate guardrails without paying invoice")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *endpoint == "" {
+		return errors.New("--endpoint is required")
+	}
+	if *jobID == "" {
+		*jobID = "job-" + randomHex(6)
+	}
+
+	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	runner := &daemon.ClientRunner{
+		LN:     ln.NewMock(),
+		Ledger: store,
+		Policy: guardrails.DefaultPolicy(),
+	}
+	res, err := runner.ExecuteJob(context.Background(), daemon.ExecuteRequest{
+		Endpoint:        *endpoint,
+		JobID:           *jobID,
+		Counterparty:    *peer,
+		ListedPriceSats: *listedPrice,
+		Input:           *input,
+		DryRun:          *dryRun,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Job %s: status=%s amount=%d sats dry_run=%v\n", res.JobID, res.Status, res.AmountSats, res.DryRun)
+	if res.Output != "" {
+		fmt.Printf("Output: %s\n", res.Output)
 	}
 	return nil
 }
