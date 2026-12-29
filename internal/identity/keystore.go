@@ -13,6 +13,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -70,6 +71,31 @@ func (id *Identity) Zero() {
 	for i := range id.privBytes {
 		id.privBytes[i] = 0
 	}
+}
+
+// SignBIP340 signs a 32-byte digest with the private key without exposing it.
+func (id *Identity) SignBIP340(hash32 []byte) (string, error) {
+	priv, _ := btcec.PrivKeyFromBytes(id.privBytes)
+	sig, err := schnorr.Sign(priv, hash32)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sig.Serialize()), nil
+}
+
+// SharedSecretX computes the 32-byte secp256k1 ECDH x-coordinate with a peer's x-only Nostr pubkey (NIP-44).
+func (id *Identity) SharedSecretX(peerPubKeyHex string) ([]byte, error) {
+	xOnly, err := hex.DecodeString(peerPubKeyHex)
+	if err != nil || len(xOnly) != 32 {
+		return nil, errors.New("invalid peer pubkey hex")
+	}
+	// BIP-340 x-only pubkeys lift to the even-Y compressed point (0x02 || x).
+	peerPub, err := secp256k1.ParsePubKey(append([]byte{0x02}, xOnly...))
+	if err != nil {
+		return nil, err
+	}
+	priv, _ := btcec.PrivKeyFromBytes(id.privBytes)
+	return btcec.GenerateSharedSecret(priv, peerPub), nil
 }
 
 func deriveKey(passphrase string, salt []byte) []byte {
