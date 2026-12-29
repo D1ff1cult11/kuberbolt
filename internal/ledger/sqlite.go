@@ -135,7 +135,7 @@ func (s *Store) ListJobs(limit int) ([]Job, error) {
 	}
 	rows, err := s.db.Query(
 		`SELECT job_id, counterparty_pubkey, direction, amount_sats, payment_hash, status, reason, created_at, settled_at
-		 FROM jobs ORDER BY created_at DESC LIMIT ?`, limit,
+		 FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit,
 	)
 	if err != nil {
 		return nil, err
