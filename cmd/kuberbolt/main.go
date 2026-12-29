@@ -12,6 +12,7 @@ import (
 
 	"github.com/devlup-labs/kuberbolt/internal/config"
 	"github.com/devlup-labs/kuberbolt/internal/identity"
+	"github.com/devlup-labs/kuberbolt/internal/ledger"
 	"github.com/devlup-labs/kuberbolt/internal/nostr"
 	"github.com/devlup-labs/kuberbolt/internal/scoring"
 	"golang.org/x/term"
@@ -30,6 +31,12 @@ func main() {
 		err = runRegister(os.Args[2:])
 	case "search":
 		err = runSearch(os.Args[2:])
+	case "ledger":
+		err = runLedger(os.Args[2:])
+	case "pause":
+		err = runSetPaused(os.Args[2:], true)
+	case "resume":
+		err = runSetPaused(os.Args[2:], false)
 	default:
 		usage()
 		os.Exit(2)
@@ -41,7 +48,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register|search> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: kuberbolt <init|register|search|ledger|pause|resume> [flags]")
 }
 
 func runInit(args []string) error {
@@ -220,6 +227,72 @@ func runSearch(args []string) error {
 		fmt.Printf("%d. [score %.4f] %s — %s (%d sats/%s, rating %.2f from %d reviews)\n   pubkey: %s\n",
 			i+1, r.Score, name, r.Provider.Listing.ServiceName, r.Provider.Listing.PriceSats,
 			r.Provider.Listing.PriceUnit, r.AvgRating, r.ReviewCount, r.Provider.PubKey)
+	}
+	return nil
+}
+
+func runLedger(args []string) error {
+	fs := flag.NewFlagSet("ledger", flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	limit := fs.Int("limit", 25, "max rows to display")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	paused, _ := store.IsPaused()
+	if paused {
+		fmt.Println("STATUS: PAUSED (outgoing payments disabled)")
+	}
+	jobs, err := store.ListJobs(*limit)
+	if err != nil {
+		return err
+	}
+	if len(jobs) == 0 {
+		fmt.Println("Ledger is empty.")
+		return nil
+	}
+	for _, j := range jobs {
+		fmt.Printf("%s  %-8s  %6d sats  %-22s  peer=%s  %s\n",
+			j.JobID, j.Direction, j.AmountSats, j.Status, j.Counterparty, j.Reason)
+	}
+	return nil
+}
+
+func runSetPaused(args []string, paused bool) error {
+	name := "resume"
+	if paused {
+		name = "pause"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	defaultDir, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	dataDir := fs.String("data-dir", defaultDir, "pod data directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	store, err := ledger.Open(filepath.Join(*dataDir, "ledger.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.SetPaused(paused); err != nil {
+		return err
+	}
+	if paused {
+		fmt.Println("Outgoing payments PAUSED.")
+	} else {
+		fmt.Println("Outgoing payments RESUMED.")
 	}
 	return nil
 }
